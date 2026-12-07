@@ -1,0 +1,1483 @@
+---
+title: "INFORME EJECUTIVO EMPRESARIAL"
+author: "Departamento de Análisis Empresarial"
+date: "`r format(Sys.Date(), '%d/%m/%Y')`"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    toc_float: true
+    theme: flatly
+    self_contained: true
+    df_print: kable
+  pdf_document:
+    toc: true
+    toc_depth: '2'
+subtitle: Análisis financiero, comercial y operativo
+---
+
+<style>
+body {
+  background-color: #F3F6FA;
+  color: #243247;
+  font-family: Arial, sans-serif;
+  line-height: 1.65;
+}
+h1, h2, h3 { color: #174A7E; }
+h2 {
+  border-bottom: 3px solid #D64B4B;
+  padding-bottom: 8px;
+  margin-top: 35px;
+}
+.portada {
+  background: linear-gradient(135deg,#102E50,#C83E4D);
+  color: white;
+  padding: 85px 25px;
+  text-align: center;
+  border-radius: 18px;
+  margin: 25px 0;
+}
+.portada h1, .portada h2 { color: white; }
+.portada h2 { border: none; }
+.nota {
+  background: #FCEBEC;
+  border-left: 5px solid #B8323E;
+  padding: 15px;
+  border-radius: 6px;
+}
+table { border-collapse: collapse; }
+thead th {
+  background-color: #174A7E !important;
+  color: #FFFFFF !important;
+  border-bottom: 3px solid #C83E4D !important;
+}
+tbody tr:nth-child(even) { background-color: #F3F6FA !important; }
+tbody tr:hover { background-color: #FCEBEC !important; }
+a { color: #174A7E; }
+blockquote, .nota {
+  border-left-color: #C83E4D;
+}
+h1 { border-left: 6px solid #C83E4D; padding-left: 12px; }
+.portada h1 { border-left: none; padding-left: 0; }
+</style>
+
+```{r configuracion, include=FALSE}
+# =====================================================
+# 1. INSTALAR Y CARGAR PAQUETES
+# =====================================================
+
+paquetes <- c(
+  "readxl", "dplyr", "ggplot2",
+  "knitr", "kableExtra", "scales",
+  "tidyr"
+)
+
+for(p in paquetes) {
+  if(!requireNamespace(p, quietly=TRUE)) {
+    install.packages(p, repos="https://cloud.r-project.org")
+  }
+}
+
+library(readxl)
+library(dplyr)
+library(ggplot2)
+library(knitr)
+library(kableExtra)
+library(scales)
+library(tidyr)
+
+# =====================================================
+# 2. LEER EL EXCEL DE CASA COMETA
+# =====================================================
+
+nombre_archivo <- "Casa_Cometa_Ventas_Hidalgo.xlsm"
+
+rutas <- c(
+  file.path(getwd(), nombre_archivo),
+  file.path("/cloud/project", nombre_archivo)
+)
+
+rutas <- rutas[file.exists(rutas)]
+
+if(length(rutas)==0) {
+
+  encontrados <- list.files(
+    path="/cloud/project",
+    pattern="^Casa_Cometa_Ventas_Hidalgo.*\\.(xlsm|xlsx|xls)$",
+    full.names=TRUE,
+    ignore.case=TRUE
+  )
+
+  if(length(encontrados)>0) {
+    rutas <- encontrados
+  }
+
+}
+
+if(length(rutas)==0) {
+  stop(
+    "No se encontró Casa_Cometa_Ventas_Hidalgo.xlsm. ",
+    "Comprueba que esté en Files, dentro de la carpeta project."
+  )
+}
+
+archivo <- rutas[1]
+hojas <- excel_sheets(archivo)
+
+normalizar <- function(x) {
+  x <- iconv(x, from="", to="ASCII//TRANSLIT")
+  x <- tolower(x)
+  x <- gsub("[^a-z0-9]+","_",x)
+  x <- gsub("^_|_$","",x)
+  x
+}
+
+requeridas <- c(
+  "fecha", "folio", "sucursal",
+  "ventas", "costos", "gastos",
+  "mes", "canal", "forma_pago",
+  "producto", "categoria", "unidades",
+  "utilidad"
+)
+
+empresa <- NULL
+hoja_elegida <- NULL
+
+for(h in hojas) {
+
+  temporal <- read_excel(
+    archivo,
+    sheet=h
+  )
+
+  names(temporal) <- normalizar(names(temporal))
+
+  if(all(requeridas %in% names(temporal))) {
+
+    empresa <- as.data.frame(temporal)
+    hoja_elegida <- h
+    break
+
+  }
+
+}
+
+if(is.null(empresa)) {
+  stop(
+    paste(
+      "El archivo se encontró, pero no se localizó una hoja",
+      "con todos los encabezados necesarios.",
+      "Hojas disponibles:", paste(hojas,collapse=", ")
+    )
+  )
+}
+
+empresa <- empresa[
+  rowSums(!is.na(empresa))>0,
+]
+
+# =====================================================
+# 3. PREPARAR LOS DATOS
+# =====================================================
+
+columnas_numericas <- c(
+  "ventas", "costos", "gastos",
+  "unidades", "precio_unitario",
+  "descuento_mxn", "costo_unitario",
+  "gasto_operativo", "gasto_envio",
+  "utilidad", "edad_minima"
+)
+
+for(col in intersect(columnas_numericas,names(empresa))) {
+
+  empresa[[col]] <- suppressWarnings(
+    as.numeric(as.character(empresa[[col]]))
+  )
+
+}
+
+if(!inherits(empresa$fecha,"Date")) {
+
+  if(is.numeric(empresa$fecha)) {
+
+    empresa$fecha <- as.Date(
+      empresa$fecha,
+      origin="1899-12-30"
+    )
+
+  } else {
+
+    fecha_original <- as.character(empresa$fecha)
+
+    f <- suppressWarnings(
+      as.Date(fecha_original,format="%Y-%m-%d")
+    )
+
+    pendientes <- is.na(f)
+
+    f[pendientes] <- suppressWarnings(
+      as.Date(
+        fecha_original[pendientes],
+        format="%d/%m/%Y"
+      )
+    )
+
+    empresa$fecha <- f
+
+  }
+
+}
+
+columnas_texto <- intersect(
+  c(
+    "sucursal","mes","canal","forma_pago",
+    "producto","categoria","periodo","pais",
+    "estado","municipio","tipo_cliente",
+    "trimestre"
+  ),
+  names(empresa)
+)
+
+for(col in columnas_texto) {
+  empresa[[col]] <- trimws(as.character(empresa[[col]]))
+}
+
+empresa$anio <- ifelse(
+  !is.na(empresa$fecha),
+  format(empresa$fecha,"%Y"),
+  NA
+)
+
+meses <- c(
+  "enero","febrero","marzo","abril",
+  "mayo","junio","julio","agosto",
+  "septiembre","octubre","noviembre","diciembre"
+)
+
+mes_original <- tolower(as.character(empresa$mes))
+
+numero_mes <- suppressWarnings(
+  as.integer(mes_original)
+)
+
+validos <- !is.na(numero_mes) &
+  numero_mes>=1 & numero_mes<=12
+
+mes_original[validos] <- meses[numero_mes[validos]]
+
+faltan_meses <- is.na(mes_original) |
+  mes_original==""
+
+mes_original[faltan_meses] <- meses[
+  as.integer(format(
+    empresa$fecha[faltan_meses],"%m"
+  ))
+]
+
+empresa$mes_nombre <- factor(
+  mes_original,
+  levels=meses,
+  ordered=TRUE
+)
+
+dinero <- function(x) {
+  scales::dollar(
+    x,
+    prefix="$",
+    big.mark=",",
+    accuracy=0.01
+  )
+}
+
+tabla <- function(datos) {
+  knitr::kable(
+    datos,
+    format="html",
+    row.names=FALSE
+  ) %>%
+    kableExtra::kable_styling(
+      bootstrap_options=c(
+        "striped","hover","condensed","responsive"
+      ),
+      full_width=TRUE
+    )
+}
+
+# =====================================================
+# 4. INDICADORES GENERALES
+# =====================================================
+
+registros <- nrow(empresa)
+
+ventas_total <- sum(empresa$ventas,na.rm=TRUE)
+costos_total <- sum(empresa$costos,na.rm=TRUE)
+gastos_total <- sum(empresa$gastos,na.rm=TRUE)
+utilidad_total <- sum(empresa$utilidad,na.rm=TRUE)
+
+promedio_ventas <- mean(
+  empresa$ventas,
+  na.rm=TRUE
+)
+
+margen <- if(ventas_total!=0) {
+  utilidad_total/ventas_total*100
+} else {
+  NA_real_
+}
+
+# =====================================================
+# 5. ANÁLISIS MENSUAL
+# =====================================================
+
+ventas_mes <- empresa %>%
+  filter(!is.na(mes_nombre),!is.na(anio)) %>%
+  group_by(anio,mes_nombre,.drop=TRUE) %>%
+  summarise(
+    ventas=sum(ventas,na.rm=TRUE),
+    costos=sum(costos,na.rm=TRUE),
+    gastos=sum(gastos,na.rm=TRUE),
+    utilidad=sum(utilidad,na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  arrange(anio,mes_nombre)
+
+mes_mayor <- ventas_mes %>%
+  slice_max(ventas,n=1,with_ties=FALSE)
+
+mes_menor <- ventas_mes %>%
+  slice_min(ventas,n=1,with_ties=FALSE)
+
+top_meses <- ventas_mes %>%
+  arrange(desc(ventas)) %>%
+  slice_head(n=3)
+
+# =====================================================
+# 6. ANÁLISIS DE PRODUCTOS
+# =====================================================
+
+productos <- empresa %>%
+  group_by(producto) %>%
+  summarise(
+    unidades=sum(unidades,na.rm=TRUE),
+    ventas=sum(ventas,na.rm=TRUE),
+    utilidad=sum(utilidad,na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  arrange(desc(unidades))
+
+# =====================================================
+# 7. ANÁLISIS DE SUCURSALES
+# =====================================================
+
+sucursales <- empresa %>%
+  group_by(sucursal) %>%
+  summarise(
+    operaciones=n(),
+    ventas=sum(ventas,na.rm=TRUE),
+    costos=sum(costos,na.rm=TRUE),
+    gastos=sum(gastos,na.rm=TRUE),
+    utilidad=sum(utilidad,na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  arrange(desc(utilidad))
+
+ganadora <- sucursales %>%
+  slice_max(utilidad,n=1,with_ties=FALSE)
+
+# =====================================================
+# 8. CANALES, PAGOS Y CATEGORÍAS
+# =====================================================
+
+canales <- empresa %>%
+  group_by(canal) %>%
+  summarise(
+    operaciones=n(),
+    ventas=sum(ventas,na.rm=TRUE),
+    utilidad=sum(utilidad,na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  arrange(desc(ventas))
+
+pagos <- empresa %>%
+  group_by(forma_pago) %>%
+  summarise(
+    operaciones=n(),
+    ventas=sum(ventas,na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  arrange(desc(operaciones))
+
+categorias <- empresa %>%
+  group_by(categoria) %>%
+  summarise(
+    unidades=sum(unidades,na.rm=TRUE),
+    ventas=sum(ventas,na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  arrange(desc(ventas))
+
+# =====================================================
+# 9. ANÁLISIS DE GASTOS
+# =====================================================
+
+gastos_producto <- empresa %>%
+  group_by(producto) %>%
+  summarise(
+    gastos=sum(gastos,na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  arrange(desc(gastos))
+
+# =====================================================
+# 10. ANÁLISIS DE OPERACIONES CON PÉRDIDAS
+# =====================================================
+
+perdidas <- empresa %>%
+  filter(!is.na(utilidad),utilidad<0) %>%
+  arrange(utilidad)
+
+numero_perdidas <- nrow(perdidas)
+
+monto_perdidas <- sum(
+  perdidas$utilidad,
+  na.rm=TRUE
+)
+
+porcentaje_perdidas <- if(registros>0) {
+  numero_perdidas/registros*100
+} else {
+  0
+}
+
+# =====================================================
+# 11. CONTROL DE CALIDAD Y FOLIOS
+# =====================================================
+
+folios <- empresa$folio
+
+folios <- as.character(folios)
+folios <- trimws(folios)
+folios <- folios[
+  !is.na(folios) & folios!=""
+]
+
+total_folios <- length(folios)
+folios_diferentes <- length(unique(folios))
+
+folios_repetidos <- unique(
+  folios[duplicated(folios)]
+)
+
+cantidad_duplicados <- length(folios_repetidos)
+repeticiones_adicionales <- sum(duplicated(folios))
+
+frecuencia_folios <- as.data.frame(
+  table(folios),
+  stringsAsFactors=FALSE
+)
+
+names(frecuencia_folios) <- c(
+  "Folio",
+  "Veces_registrado"
+)
+
+detalle_duplicados <- frecuencia_folios %>%
+  filter(Veces_registrado>1) %>%
+  arrange(desc(Veces_registrado))
+
+porcentaje_duplicados <- if(total_folios>0) {
+  sum(detalle_duplicados$Veces_registrado)/
+    total_folios*100
+} else {
+  0
+}
+
+folios_vacios <- sum(
+  is.na(empresa$folio) |
+    trimws(as.character(empresa$folio))==""
+)
+
+fechas_vacias <- sum(is.na(empresa$fecha))
+celdas_vacias <- sum(is.na(empresa))
+
+ventas_negativas <- sum(
+  empresa$ventas<0,na.rm=TRUE
+)
+
+costos_negativos <- sum(
+  empresa$costos<0,na.rm=TRUE
+)
+
+gastos_negativos <- sum(
+  empresa$gastos<0,na.rm=TRUE
+)
+
+```
+
+<div class="portada">
+
+# INFORME EJECUTIVO
+
+## CASA COMETA
+
+### ANÁLISIS FINANCIERO, COMERCIAL Y OPERATIVO
+
+<br>
+
+**MÉTODO RAFA**
+
+Razonamiento · Análisis · Fundamentación · Acción
+
+<br>
+
+**INFORME EMPRESARIAL**
+
+<br>
+
+Periodo analizado: `r paste(range(as.integer(empresa$anio),na.rm=TRUE),collapse=" - ")`
+
+<br>
+
+ELABORADO A PARTIR DE LOS REGISTROS EMPRESARIALES
+
+</div>
+
+# 1. Introducción
+
+Este informe presenta una revisión de la información financiera, comercial y operativa de Casa Cometa a partir de los registros incluidos en su base de datos. El propósito es conocer cómo se comportan las ventas y los principales componentes del resultado económico, además de observar el desempeño de productos, sucursales, canales de comercialización y formas de pago.
+
+La revisión también contempla la calidad de los datos. Para ello, se examinan los folios registrados, las posibles duplicidades, las fechas y los campos incompletos, ya que estos elementos influyen en el control y seguimiento de las operaciones.
+
+El análisis se organiza mediante el método RAFA: Razonamiento, Análisis, Fundamentación y Acción. Esta metodología permite ordenar la información, interpretar los resultados y plantear recomendaciones basadas en los datos disponibles, con el fin de apoyar la toma de decisiones y detectar oportunidades de mejora.
+
+# 2. Datos generales de la empresa
+
+## 2.1 Información de la base de datos
+
+```{r datos-generales, echo=FALSE}
+generales <- data.frame(
+  Concepto=c(
+    "Empresa",
+    "Archivo analizado",
+    "Hoja utilizada",
+    "Total de operaciones",
+    "Folios diferentes",
+    "Sucursales",
+    "Productos",
+    "Canales de venta",
+    "Formas de pago",
+    "Categorías",
+    "Estados",
+    "Municipios"
+  ),
+  Resultado=c(
+    "Casa Cometa",
+    basename(archivo),
+    hoja_elegida,
+    registros,
+    folios_diferentes,
+    n_distinct(empresa$sucursal),
+    n_distinct(empresa$producto),
+    n_distinct(empresa$canal),
+    n_distinct(empresa$forma_pago),
+    n_distinct(empresa$categoria),
+    n_distinct(empresa$estado),
+    n_distinct(empresa$municipio)
+  )
+)
+
+tabla(generales)
+```
+
+## 2.2 Distribución geográfica
+
+```{r geografia, echo=FALSE}
+geografia <- empresa %>%
+  group_by(estado,municipio) %>%
+  summarise(
+    operaciones=n(),
+    ventas=sum(ventas,na.rm=TRUE),
+    utilidad=sum(utilidad,na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  arrange(desc(ventas)) %>%
+  slice_head(n=15) %>%
+  mutate(
+    ventas=dinero(ventas),
+    utilidad=dinero(utilidad)
+  )
+
+tabla(geografia)
+```
+
+# 3. Hallazgos principales
+
+```{r hallazgos, echo=FALSE, results='asis'}
+cat(
+  "**1. Ventas:** La empresa registró ",
+  dinero(ventas_total),
+  " en ventas totales.\n\n"
+)
+
+cat(
+  "**2. Utilidad:** La utilidad acumulada fue de ",
+  dinero(utilidad_total),".\n\n"
+)
+
+cat(
+  "**3. Rentabilidad:** El margen de utilidad fue de ",
+  ifelse(is.na(margen),"No disponible",
+         paste0(round(margen,2),"%")),
+  ".\n\n"
+)
+
+if(nrow(mes_mayor)>0) {
+  cat(
+    "**4. Mejor mes:** ",
+    as.character(mes_mayor$mes_nombre),
+    " de ",mes_mayor$anio,".\n\n"
+  )
+}
+
+if(nrow(ganadora)>0) {
+  cat(
+    "**5. Mejor sucursal por utilidad:** ",
+    ganadora$sucursal,".\n\n"
+  )
+}
+
+if(nrow(productos)>0) {
+  cat(
+    "**6. Producto con más unidades vendidas:** ",
+    productos$producto[1],".\n\n"
+  )
+}
+
+if(nrow(pagos)>0) {
+  cat(
+    "**7. Forma de pago más utilizada:** ",
+    pagos$forma_pago[1],".\n\n"
+  )
+}
+
+cat(
+  "**8. Folios duplicados:** ",
+  cantidad_duplicados,".\n\n"
+)
+
+cat(
+  "**9. Operaciones con pérdidas:** ",
+  numero_perdidas,"."
+)
+```
+# 4. Indicadores financieros
+
+## 4.1 Resumen financiero general
+
+```{r indicadores-financieros, echo=FALSE}
+financieros <- data.frame(
+  Indicador=c(
+    "Ventas totales",
+    "Costos totales",
+    "Gastos totales",
+    "Utilidad total",
+    "Promedio de ventas por operación",
+    "Margen de utilidad"
+  ),
+  Resultado=c(
+    dinero(ventas_total),
+    dinero(costos_total),
+    dinero(gastos_total),
+    dinero(utilidad_total),
+    dinero(promedio_ventas),
+    ifelse(
+      is.na(margen),
+      "No disponible",
+      paste0(round(margen,2),"%")
+    )
+  )
+)
+
+tabla(financieros)
+```
+
+## 4.2 Gráfica de indicadores financieros
+
+```{r grafica-financiera, echo=FALSE, fig.width=9, fig.height=5}
+composicion <- data.frame(
+  Concepto=c("Ventas","Costos","Gastos","Utilidad"),
+  Importe=c(
+    ventas_total,
+    costos_total,
+    gastos_total,
+    utilidad_total
+  )
+)
+
+ggplot(
+  composicion,
+  aes(
+    x=reorder(Concepto,Importe),
+    y=Importe,
+    fill=Concepto
+  )
+) +
+  geom_col(show.legend=FALSE) +
+  coord_flip() +
+  scale_fill_manual(values=c(
+    "#174A7E","#C83E4D",
+    "#6B91BC","#E6A0A5"
+  )) +
+  scale_y_continuous(
+    labels=label_dollar(prefix="$",big.mark=",")
+  ) +
+  labs(
+    title="Composición financiera de Casa Cometa",
+    x=NULL,
+    y="Importe en pesos"
+  ) +
+  theme_minimal()
+```
+
+# 5. Análisis de ventas
+
+## 5.1 Ventas mensuales
+
+```{r tabla-mensual, echo=FALSE}
+tabla(
+  ventas_mes %>%
+    transmute(
+      Año=anio,
+      Mes=as.character(mes_nombre),
+      Ventas=dinero(ventas),
+      Costos=dinero(costos),
+      Gastos=dinero(gastos),
+      Utilidad=dinero(utilidad)
+    )
+)
+```
+
+## 5.2 Mes con mayores ventas
+
+```{r mayor-mes, echo=FALSE}
+if(nrow(mes_mayor)>0) {
+  cat(
+    "**El mes con mayores ventas fue ",
+    as.character(mes_mayor$mes_nombre),
+    " de ",mes_mayor$anio,
+    " con ",dinero(mes_mayor$ventas),".**"
+  )
+}
+```
+
+## 5.3 Mes con menores ventas
+
+```{r menor-mes, echo=FALSE}
+if(nrow(mes_menor)>0) {
+  cat(
+    "**El mes con menores ventas fue ",
+    as.character(mes_menor$mes_nombre),
+    " de ",mes_menor$anio,
+    " con ",dinero(mes_menor$ventas),".**"
+  )
+}
+```
+
+## 5.4 Los tres meses con mayores ventas
+
+```{r top-meses, echo=FALSE}
+tabla(
+  top_meses %>%
+    transmute(
+      Año=anio,
+      Mes=as.character(mes_nombre),
+      Ventas=dinero(ventas),
+      Utilidad=dinero(utilidad)
+    )
+)
+```
+
+## 5.5 Gráfica de ventas mensuales
+
+```{r grafica-mensual, echo=FALSE, fig.width=9, fig.height=5}
+ggplot(
+  ventas_mes,
+  aes(
+    x=mes_nombre,
+    y=ventas,
+    group=anio,
+    color=anio
+  )
+) +
+  geom_line(linewidth=1) +
+  geom_point(size=3) +
+  scale_color_manual(values=c(
+    "#174A7E","#C83E4D",
+    "#9BB6D4","#B8323E"
+  )) +
+  scale_y_continuous(
+    labels=label_dollar(prefix="$",big.mark=",")
+  ) +
+  labs(
+    title="Evolución de las ventas mensuales",
+    x="Mes",
+    y="Ventas en pesos",
+    color="Año"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x=element_text(
+      angle=45,
+      hjust=1
+    )
+  )
+```
+
+# 6. Análisis de sucursales
+
+## 6.1 Comparación de sucursales
+
+```{r tabla-sucursales, echo=FALSE}
+tabla(
+  sucursales %>%
+    transmute(
+      Sucursal=sucursal,
+      Operaciones=operaciones,
+      Ventas=dinero(ventas),
+      Costos=dinero(costos),
+      Gastos=dinero(gastos),
+      Utilidad=dinero(utilidad)
+    )
+)
+```
+
+## 6.2 Sucursal con mayor utilidad
+
+```{r sucursal-ganadora, echo=FALSE}
+cat(
+  "**La sucursal con mayor utilidad es ",
+  ganadora$sucursal,
+  " con una utilidad de ",
+  dinero(ganadora$utilidad),
+  " y ventas de ",
+  dinero(ganadora$ventas),
+  ".**"
+)
+```
+
+## 6.3 Gráfica de sucursales
+
+```{r grafica-sucursales, echo=FALSE, fig.width=9, fig.height=6}
+sucursales_largas <- sucursales %>%
+  select(sucursal,ventas,utilidad) %>%
+  pivot_longer(
+    cols=c(ventas,utilidad),
+    names_to="Indicador",
+    values_to="Importe"
+  )
+
+ggplot(
+  sucursales_largas,
+  aes(
+    x=reorder(sucursal,Importe),
+    y=Importe,
+    fill=Indicador
+  )
+) +
+  geom_col(position="dodge") +
+  coord_flip() +
+  scale_fill_manual(values=c(
+    ventas="#174A7E",
+    utilidad="#D8757D"
+  )) +
+  scale_y_continuous(
+    labels=label_dollar(prefix="$",big.mark=",")
+  ) +
+  labs(
+    title="Comparación de ventas y utilidad por sucursal",
+    x="Sucursal",
+    y="Importe en pesos",
+    fill="Indicador"
+  ) +
+  theme_minimal()
+```
+
+# 7. Análisis de productos
+
+## 7.1 Producto más y menos vendido
+
+```{r productos-principales, echo=FALSE}
+mayor_producto <- productos %>%
+  slice_max(unidades,n=1,with_ties=FALSE)
+
+menor_producto <- productos %>%
+  slice_min(unidades,n=1,with_ties=FALSE)
+
+tabla(data.frame(
+  Indicador=c(
+    "Producto más vendido",
+    "Unidades vendidas",
+    "Producto menos vendido",
+    "Unidades vendidas"
+  ),
+  Resultado=c(
+    mayor_producto$producto,
+    mayor_producto$unidades,
+    menor_producto$producto,
+    menor_producto$unidades
+  )
+))
+```
+
+## 7.2 Productos con mayores ventas
+
+```{r top-productos, echo=FALSE, fig.width=9, fig.height=6}
+top_productos <- productos %>%
+  slice_max(ventas,n=10,with_ties=FALSE)
+
+ggplot(
+  top_productos,
+  aes(
+    x=reorder(producto,ventas),
+    y=ventas
+  )
+) +
+  geom_col(fill="#C83E4D") +
+  coord_flip() +
+  scale_y_continuous(
+    labels=label_dollar(prefix="$",big.mark=",")
+  ) +
+  labs(
+    title="Los diez productos con mayores ventas",
+    x="Producto",
+    y="Ventas en pesos"
+  ) +
+  theme_minimal()
+```
+
+## 7.3 Ventas por categoría
+
+```{r categorias, echo=FALSE}
+tabla(
+  categorias %>%
+    transmute(
+      Categoría=categoria,
+      Unidades=unidades,
+      Ventas=dinero(ventas)
+    )
+)
+```
+
+# 8. Canales de venta y formas de pago
+
+## 8.1 Ventas por canal
+
+```{r canales-tabla, echo=FALSE}
+tabla(
+  canales %>%
+    transmute(
+      Canal=canal,
+      Operaciones=operaciones,
+      Ventas=dinero(ventas),
+      Utilidad=dinero(utilidad)
+    )
+)
+```
+
+## 8.2 Gráfica de canales
+
+```{r grafica-canales, echo=FALSE, fig.width=8, fig.height=5}
+ggplot(
+  canales,
+  aes(x=reorder(canal,ventas),y=ventas)
+) +
+  geom_col(fill="#C83E4D") +
+  coord_flip() +
+  scale_y_continuous(
+    labels=label_dollar(prefix="$",big.mark=",")
+  ) +
+  labs(
+    title="Ventas por canal de comercialización",
+    x="Canal",
+    y="Ventas en pesos"
+  ) +
+  theme_minimal()
+```
+
+## 8.3 Formas de pago utilizadas
+
+```{r tabla-pagos, echo=FALSE}
+tabla(
+  pagos %>%
+    transmute(
+      Forma_de_pago=forma_pago,
+      Operaciones=operaciones,
+      Ventas=dinero(ventas)
+    )
+)
+```
+
+## 8.4 Forma de pago más utilizada
+
+```{r pago-principal, echo=FALSE}
+cat(
+  "**La forma de pago más utilizada es ",
+  pagos$forma_pago[1],
+  " con ",pagos$operaciones[1],
+  " operaciones registradas.**"
+)
+```
+
+## 8.5 Gráfica de formas de pago
+
+```{r grafica-pagos, echo=FALSE, fig.width=8, fig.height=5}
+ggplot(
+  pagos,
+  aes(
+    x=reorder(forma_pago,operaciones),
+    y=operaciones
+  )
+) +
+  geom_col(fill="#C83E4D") +
+  coord_flip() +
+  labs(
+    title="Preferencia de formas de pago",
+    x="Forma de pago",
+    y="Número de operaciones"
+  ) +
+  theme_minimal()
+```
+
+# 9. Análisis de gastos
+
+## 9.1 Indicadores de gastos
+
+```{r indicadores-gastos, echo=FALSE}
+tabla(data.frame(
+  Indicador=c(
+    "Gastos totales",
+    "Gasto promedio por operación",
+    "Gasto máximo",
+    "Gasto mínimo"
+  ),
+  Resultado=c(
+    dinero(gastos_total),
+    dinero(mean(empresa$gastos,na.rm=TRUE)),
+    dinero(max(empresa$gastos,na.rm=TRUE)),
+    dinero(min(empresa$gastos,na.rm=TRUE))
+  )
+))
+```
+
+## 9.2 Gastos por sucursal
+
+```{r gastos-sucursal, echo=FALSE}
+tabla(
+  sucursales %>%
+    arrange(desc(gastos)) %>%
+    transmute(
+      Sucursal=sucursal,
+      Gastos=dinero(gastos)
+    )
+)
+```
+
+## 9.3 Productos con mayores gastos
+
+```{r gastos-productos, echo=FALSE, fig.width=9, fig.height=6}
+top_gastos <- gastos_producto %>%
+  slice_max(gastos,n=10,with_ties=FALSE)
+
+tabla(
+  top_gastos %>%
+    transmute(
+      Producto=producto,
+      Gastos=dinero(gastos)
+    )
+)
+
+ggplot(
+  top_gastos,
+  aes(x=reorder(producto,gastos),y=gastos)
+) +
+  geom_col(fill="#A92E3A") +
+  coord_flip() +
+  scale_y_continuous(
+    labels=label_dollar(prefix="$",big.mark=",")
+  ) +
+  labs(
+    title="Productos con mayores gastos",
+    x="Producto",
+    y="Gastos en pesos"
+  ) +
+  theme_minimal()
+```
+# 10. Análisis de operaciones con pérdidas
+
+Se consideran operaciones con pérdidas aquellas cuyo resultado de utilidad es negativo.
+
+## 10.1 Resumen de pérdidas
+
+```{r resumen-perdidas, echo=FALSE}
+tabla(data.frame(
+  Indicador=c(
+    "Operaciones con pérdidas",
+    "Porcentaje de operaciones con pérdidas",
+    "Pérdida acumulada",
+    "Mayor pérdida individual"
+  ),
+  Resultado=c(
+    numero_perdidas,
+    paste0(round(porcentaje_perdidas,2),"%"),
+    dinero(abs(monto_perdidas)),
+    if(numero_perdidas>0) {
+      dinero(abs(min(perdidas$utilidad)))
+    } else {
+      dinero(0)
+    }
+  )
+))
+```
+
+## 10.2 Detalle de operaciones negativas
+
+```{r detalle-perdidas, echo=FALSE}
+if(numero_perdidas>0) {
+
+  detalle <- perdidas %>%
+    select(
+      folio,fecha,sucursal,producto,
+      ventas,costos,gastos,utilidad
+    ) %>%
+    slice_head(n=20) %>%
+    mutate(
+      ventas=dinero(ventas),
+      costos=dinero(costos),
+      gastos=dinero(gastos),
+      utilidad=dinero(utilidad)
+    )
+
+  tabla(detalle)
+
+} else {
+
+  cat("No se identificaron operaciones con utilidad negativa.")
+
+}
+```
+
+## 10.3 Interpretación
+
+```{r interpretacion-perdidas, echo=FALSE, results='asis'}
+if(numero_perdidas>0) {
+
+  cat(
+    "Se identificaron **",numero_perdidas,
+    " operaciones con utilidad negativa**, equivalentes al ",
+    round(porcentaje_perdidas,2),
+    "% del total. La pérdida acumulada representa ",
+    dinero(abs(monto_perdidas)),
+    ". Es necesario revisar los precios, costos, descuentos ",
+    "y gastos relacionados con estas operaciones."
+  )
+
+} else {
+
+  cat(
+    "No se identificaron operaciones con utilidad negativa. ",
+    "Se recomienda mantener el seguimiento de los costos ",
+    "y gastos para conservar este comportamiento."
+  )
+
+}
+```
+
+# 11. Control y análisis de folios
+
+Esta sección utiliza exclusivamente la columna `Folio` del archivo Casa_Cometa_Ventas_Hidalgo.xlsm. Su finalidad es identificar registros repetidos y conocer cuántos folios diferentes existen.
+
+## 11.1 Total de folios y folios diferentes
+
+```{r resumen-folios, echo=FALSE}
+tabla(data.frame(
+  Indicador=c(
+    "Total de folios registrados",
+    "Folios diferentes",
+    "Cantidad de folios duplicados",
+    "Repeticiones adicionales",
+    "Porcentaje de registros pertenecientes a folios repetidos"
+  ),
+  Resultado=c(
+    total_folios,
+    folios_diferentes,
+    cantidad_duplicados,
+    repeticiones_adicionales,
+    paste0(round(porcentaje_duplicados,2),"%")
+  )
+))
+```
+
+## 11.2 ¿Cuáles folios se repiten?
+
+```{r folios-repetidos, echo=FALSE}
+if(length(folios_repetidos)>0) {
+
+  tabla(data.frame(
+    Folios_repetidos=folios_repetidos
+  ))
+
+} else {
+
+  cat("No se encontraron folios repetidos.")
+
+}
+```
+
+## 11.3 Frecuencia de cada folio duplicado
+
+```{r frecuencia-folios, echo=FALSE}
+if(nrow(detalle_duplicados)>0) {
+
+  tabla(detalle_duplicados)
+
+} else {
+
+  cat("No existen registros duplicados.")
+
+}
+```
+
+## 11.4 Gráfica de folios repetidos
+
+```{r grafica-folios, echo=FALSE, fig.width=8, fig.height=5}
+if(nrow(detalle_duplicados)>0) {
+
+  top_folios <- detalle_duplicados %>%
+    slice_max(
+      Veces_registrado,
+      n=10,
+      with_ties=FALSE
+    )
+
+  ggplot(
+    top_folios,
+    aes(
+      x=reorder(Folio,Veces_registrado),
+      y=Veces_registrado
+    )
+  ) +
+    geom_col(fill="#C83E4D") +
+    coord_flip() +
+    labs(
+      title="Folios con mayor número de repeticiones",
+      x="Folio",
+      y="Veces registrado"
+    ) +
+    theme_minimal()
+
+} else {
+
+  cat("No hay folios repetidos para representar.")
+
+}
+```
+
+## 11.5 Interpretación de folios
+
+```{r interpretacion-folios, echo=FALSE, results='asis'}
+if(cantidad_duplicados>0) {
+
+  cat(
+    "Se encontraron **",cantidad_duplicados,
+    " folios diferentes que aparecen más de una vez**. ",
+    "En total existen ",repeticiones_adicionales,
+    " registros adicionales por repetición. ",
+    "Se recomienda revisar estos folios para evitar ",
+    "duplicidades y errores administrativos."
+  )
+
+} else {
+
+  cat(
+    "La revisión de la columna Folio no encontró registros ",
+    "duplicados. Este resultado favorece el control y ",
+    "la organización de las operaciones."
+  )
+
+}
+```
+
+# 12. Comparación de resultados anuales
+
+```{r resultados-anuales, echo=FALSE}
+anual <- ventas_mes %>%
+  group_by(anio) %>%
+  summarise(
+    Ventas=sum(ventas,na.rm=TRUE),
+    Costos=sum(costos,na.rm=TRUE),
+    Gastos=sum(gastos,na.rm=TRUE),
+    Utilidad=sum(utilidad,na.rm=TRUE),
+    .groups="drop"
+  ) %>%
+  mutate(
+    Ventas=dinero(Ventas),
+    Costos=dinero(Costos),
+    Gastos=dinero(Gastos),
+    Utilidad=dinero(Utilidad)
+  )
+
+tabla(anual)
+```
+
+## 12.1 Variaciones mensuales
+
+```{r variaciones, echo=FALSE}
+variaciones <- ventas_mes %>%
+  group_by(anio) %>%
+  arrange(mes_nombre,.by_group=TRUE) %>%
+  mutate(
+    variacion=ifelse(
+      !is.na(lag(ventas)) & lag(ventas)!=0,
+      (ventas-lag(ventas))/abs(lag(ventas))*100,
+      NA_real_
+    )
+  ) %>%
+  ungroup()
+
+tabla(
+  variaciones %>%
+    filter(!is.na(variacion)) %>%
+    transmute(
+      Año=anio,
+      Mes=as.character(mes_nombre),
+      Variación=paste0(round(variacion,2),"%"),
+      Resultado=case_when(
+        variacion>0 ~ "Incremento",
+        variacion<0 ~ "Disminución",
+        TRUE ~ "Sin cambio"
+      )
+    )
+)
+```
+
+# 13. Control de calidad general
+
+## 13.1 Revisión de registros
+
+```{r control-calidad, echo=FALSE}
+control <- data.frame(
+  Validación=c(
+    "Total de registros",
+    "Folios repetidos",
+    "Folios vacíos",
+    "Folios diferentes",
+    "Fechas vacías",
+    "Celdas vacías",
+    "Ventas negativas",
+    "Costos negativos",
+    "Gastos negativos",
+    "Utilidades negativas"
+  ),
+  Resultado=c(
+    registros,
+    repeticiones_adicionales,
+    folios_vacios,
+    folios_diferentes,
+    fechas_vacias,
+    celdas_vacias,
+    ventas_negativas,
+    costos_negativos,
+    gastos_negativos,
+    numero_perdidas
+  )
+)
+
+tabla(control)
+```
+
+## 13.2 Resultado de la revisión
+
+```{r resultado-calidad, echo=FALSE, results='asis'}
+if(
+  repeticiones_adicionales==0 &&
+  folios_vacios==0 &&
+  fechas_vacias==0 &&
+  celdas_vacias==0
+) {
+
+  cat(
+    "Las validaciones realizadas no identificaron folios ",
+    "repetidos ni campos vacíos. Se recomienda mantener ",
+    "las revisiones periódicas."
+  )
+
+} else {
+
+  cat(
+    "Se identificaron aspectos que requieren revisión, ",
+    "principalmente registros duplicados o campos incompletos. ",
+    "Es conveniente corregir estas situaciones para mejorar ",
+    "la confiabilidad de la información."
+  )
+
+}
+```
+
+# 14. Análisis mediante el método RAFA
+
+## 14.1 Razonamiento
+
+La información financiera y comercial de Casa Cometa permite conocer el comportamiento de sus operaciones. El análisis de ventas, costos, gastos y utilidades facilita la comprensión de los resultados y permite reconocer las áreas que necesitan mayor atención.
+
+## 14.2 Análisis
+
+Se revisaron los periodos de mayores y menores ventas, los productos con mayor demanda, el desempeño de las sucursales y las formas de pago. También se estudiaron los gastos, las operaciones con pérdidas y los posibles registros duplicados en los folios.
+
+## 14.3 Fundamentación
+
+Los resultados se fundamentan en los datos contenidos en el archivo Excel de Casa Cometa y en los indicadores financieros y comerciales calculados a partir de sus registros. Las tablas y gráficas permiten respaldar las observaciones realizadas.
+
+## 14.4 Acción
+
+Se propone fortalecer las sucursales y productos con mejores resultados, revisar las operaciones con pérdidas, optimizar los gastos y establecer revisiones periódicas de los folios para mantener un control adecuado de la información.
+
+# 15. Recomendaciones
+
+1. Fortalecer la comercialización de los productos con mayor demanda.
+2. Analizar las estrategias de la sucursal que genera mayor utilidad.
+3. Revisar los gastos operativos y de envío para identificar oportunidades de ahorro.
+4. Investigar las causas de las operaciones con pérdidas.
+5. Impulsar los canales de venta con mejores resultados.
+6. Mantener las formas de pago preferidas por los clientes.
+7. Mejorar el registro de fechas, folios y cantidades.
+8. Realizar comparaciones mensuales de ventas y utilidades.
+9. Revisar los precios y descuentos aplicados.
+10. Establecer controles para evitar folios duplicados.
+11. Actualizar periódicamente la información empresarial.
+12. Utilizar los indicadores financieros como apoyo para tomar decisiones.
+
+# 16. Conclusiones
+
+El desarrollo del informe permitió reunir y examinar los principales datos financieros, comerciales y operativos de Casa Cometa. La revisión de ventas, costos, gastos y utilidades ofrece una perspectiva general de los resultados del periodo, mientras que las comparaciones por mes, producto y sucursal ayudan a reconocer las áreas con mayor y menor desempeño.
+
+El análisis de los canales de venta y las formas de pago aporta información sobre el comportamiento de las operaciones. Asimismo, la identificación de operaciones con utilidad negativa permite señalar registros que requieren una revisión más detallada para comprender qué factores influyeron en su resultado.
+
+Por otro lado, el control de folios y la validación de campos incompletos son importantes para mantener una base de datos ordenada y confiable. La calidad de los registros es necesaria para que los indicadores y reportes puedan utilizarse como apoyo en las decisiones administrativas.
+
+Finalmente, la aplicación del método RAFA permitió organizar los resultados, fundamentar las observaciones y establecer recomendaciones concretas. Dar seguimiento periódico a estos indicadores y atender las situaciones detectadas puede contribuir a mejorar el control de las operaciones y fortalecer la gestión de Casa Cometa.
+
+<div class="portada">
+
+# CASA COMETA
+
+## EVALUACIÓN Y MEJORA CONTINUA
+
+<br>
+
+**La información es la base para tomar mejores decisiones empresariales.**
+
+<br>
+
+FIN DEL INFORME
+
+</div>
